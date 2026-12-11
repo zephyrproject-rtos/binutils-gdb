@@ -870,4 +870,22 @@ XSfCease provides an instruction to instigates power-down sequence.
 
 It is documented in @url{https://sifive.cdn.prismic.io/sifive/767804da-53b2-4893-97d5-b7c030ae0a94_s76mc_core_complex_manual_21G3.pdf}.
 
+@item XEspV
+The XEspV extension provides the Espressif processor instruction
+extensions (PIE) of the ESP32-P4 and ESP32-S31, which add SIMD
+arithmetic, vector load and store and accumulator instructions on the
+@code{q0}-@code{q7} registers.  Versions 2.1 and 2.2 encode the same
+mnemonics differently.  @samp{xespv} and @samp{xespv2p2} select
+version 2.2, and @samp{xespv2p1} selects version 2.1, used by
+ESP32-P4 revisions before v3.  Other versions are rejected.  XEspV is
+only supported on RV32, and objects built for different XEspV versions
+cannot be linked together.
+
+@item XEspLoop
+The XEspLoop extension provides the Espressif hardware loop
+instructions, such as @code{esp.lp.setup} and @code{esp.lp.setupi}.
+The loop end offsets are emitted as Espressif vendor relocations,
+each preceded by an @code{R_RISCV_VENDOR} relocation against the
+@code{esp} vendor symbol.
+
 @end table

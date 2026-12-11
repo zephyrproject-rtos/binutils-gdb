@@ -23,6 +23,7 @@
 #include "sysdep.h"
 #include "opcode/riscv.h"
 #include <stdio.h>
+#include "esp/riscv-opc.c"
 
 /* Register names used by gas and objdump.  */
 
@@ -3462,6 +3463,8 @@ const struct riscv_opcode riscv_opcodes[] =
 /* SiFive FP32-to-int8 ranged clip instructions (Xsfvfnrclipxfqf).  */
 {"sf.vfnrclip.xu.f.qf", 0, INSN_CLASS_XSFVFNRCLIPXFQF, "Vd,Vt,S", MATCH_SFVFNRCLIPXUFQF, MASK_SFVFNRCLIPXUFQF, match_opcode, 0},
 {"sf.vfnrclip.x.f.qf",  0, INSN_CLASS_XSFVFNRCLIPXFQF, "Vd,Vt,S", MATCH_SFVFNRCLIPXFQF, MASK_SFVFNRCLIPXFQF, match_opcode, 0},
+
+#include "esp/match_opcode.c"
 
 /* Terminate the list.  */
 {0, 0, INSN_CLASS_NONE, 0, 0, 0, 0, 0}
