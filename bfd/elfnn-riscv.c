@@ -176,6 +176,11 @@ struct _bfd_riscv_elf_obj_tdata
 
   /* tls_type for each local got entry.  */
   char *local_got_tls_type;
+
+  /* The R_RISCV_VENDOR relocation read last, if the previous
+     relocation was one, and the vendor it names.  */
+  const arelent *vendor_reloc;
+  enum elf_riscv_vendor_id vendor_id;
 };
 
 #define _bfd_riscv_elf_tdata(abfd) \
@@ -264,7 +269,48 @@ riscv_info_to_howto_rela (bfd *abfd,
 			  arelent *cache_ptr,
 			  Elf_Internal_Rela *dst)
 {
-  cache_ptr->howto = riscv_elf_rtype_to_howto (abfd, ELFNN_R_TYPE (dst->r_info));
+  unsigned int r_type = ELFNN_R_TYPE (dst->r_info);
+  struct _bfd_riscv_elf_obj_tdata *tdata = NULL;
+  const arelent *vendor_reloc = NULL;
+
+  if (is_riscv_elf (abfd))
+    {
+      tdata = _bfd_riscv_elf_tdata (abfd);
+      vendor_reloc = tdata->vendor_reloc;
+      tdata->vendor_reloc = NULL;
+    }
+
+  if (r_type > R_RISCV_VENDOR)
+    {
+      /* A vendor relocation must directly follow an R_RISCV_VENDOR
+	 relocation at the same offset.  */
+      if (vendor_reloc == NULL
+	  || vendor_reloc + 1 != cache_ptr
+	  || vendor_reloc->address != cache_ptr->address)
+	{
+	  _bfd_error_handler (_("%pB: unsupported relocation type %#x"),
+			      abfd, r_type);
+	  bfd_set_error (bfd_error_bad_value);
+	  cache_ptr->howto = NULL;
+	  return false;
+	}
+      cache_ptr->howto =
+	riscv_elf_rtype_to_vendor_howto (abfd, r_type, tdata->vendor_id);
+      return cache_ptr->howto != NULL;
+    }
+
+  if (r_type == R_RISCV_VENDOR && tdata != NULL)
+    {
+      const char *sym_name = bfd_asymbol_name (*cache_ptr->sym_ptr_ptr);
+
+      tdata->vendor_reloc = cache_ptr;
+      tdata->vendor_id = (sym_name != NULL
+			  ? riscv_elf_vendor_id_str_to_enum (sym_name)
+			  : R_RISCV_VENDOR_ID_NONE);
+    }
+
+  cache_ptr->howto = riscv_elf_rtype_to_howto (abfd, r_type);
+
   return cache_ptr->howto != NULL;
 }
 
@@ -1770,6 +1816,38 @@ riscv_global_pointer_value (struct bfd_link_info *info)
   return h->u.def.value + sec_addr (h->u.def.section);
 }
 
+static bfd_reloc_status_type
+calculate_vendor_relocaton (const Elf_Internal_Rela *rel, bfd_vma *value,
+			    enum elf_riscv_vendor_id vendor_id)
+{
+  bfd_vma v = *value;
+
+  switch (vendor_id)
+    {
+    case R_RISCV_VENDOR_ID_ESP: /* Espressif.  */
+      switch (ELFNN_R_TYPE (rel->r_info))
+	{
+	case R_RISCV_ESP_LP_OFFSET_9:
+	  if (!VALID_ESP_LP_OFFSET_9 (v))
+	    return bfd_reloc_overflow;
+	  v = ENCODE_ESP_LP_OFFSET_9 (v);
+	  break;
+
+	case R_RISCV_ESP_LP_OFFSET_12:
+	  if (!VALID_ESP_LP_OFFSET_12 (v))
+	    return bfd_reloc_overflow;
+	  v = ENCODE_ESP_LP_OFFSET_12 (v);
+	  break;
+	}
+      break;
+    default:
+      return bfd_reloc_notsupported;
+    }
+
+  *value = v;
+  return bfd_reloc_ok;
+}
+
 /* Emplace a static relocation.  */
 
 static bfd_reloc_status_type
@@ -1778,14 +1856,26 @@ perform_relocation (const reloc_howto_type *howto,
 		    bfd_vma value,
 		    asection *input_section,
 		    bfd *input_bfd,
-		    bfd_byte *contents)
+		    bfd_byte *contents,
+		    enum elf_riscv_vendor_id vendor_id)
 {
+  bfd_vma word;
+
   if (howto->pc_relative)
     value -= sec_addr (input_section) + rel->r_offset;
 
   /* PR31179, ignore the non-zero addend of R_RISCV_SUB_ULEB128.  */
   if (ELFNN_R_TYPE (rel->r_info) != R_RISCV_SUB_ULEB128)
     value += rel->r_addend;
+
+  if (vendor_id != R_RISCV_VENDOR_ID_NONE)
+    {
+      bfd_reloc_status_type status =
+	calculate_vendor_relocaton (rel, &value, vendor_id);
+      if (status != bfd_reloc_ok)
+	return status;
+      goto finish_relocation;
+    }
 
   switch (ELFNN_R_TYPE (rel->r_info))
     {
@@ -1942,7 +2032,8 @@ perform_relocation (const reloc_howto_type *howto,
       return bfd_reloc_notsupported;
     }
 
-  bfd_vma word;
+finish_relocation:
+
   if (riscv_is_insn_reloc (howto))
     word = riscv_get_insn (howto->bitsize, contents + rel->r_offset);
   else
@@ -2164,7 +2255,7 @@ riscv_resolve_pcrel_lo_relocs (riscv_pcrel_relocs *p)
 	}
 
       perform_relocation (r->howto, r->reloc, entry->value, r->input_section,
-			  input_bfd, r->contents);
+			  input_bfd, r->contents, R_RISCV_VENDOR_ID_NONE);
 
       /* The corresponding R_RISCV_GOT_PCREL_HI20 and R_RISCV_PCREL_HI20 are
 	 converted to R_RISCV_HI20, so try to convert R_RISCV_PCREL_LO12_I/S
@@ -2239,6 +2330,7 @@ riscv_elf_relocate_section (bfd *output_bfd,
   bfd_vma *local_got_offsets = elf_local_got_offsets (input_bfd);
   bfd_vma uleb128_set_vma = 0;
   Elf_Internal_Rela *uleb128_set_rel = NULL;
+  Elf_Internal_Rela *vendor_rel = NULL;
   bool absolute;
 
   if (!riscv_init_pcrel_relocs (&pcrel_relocs))
@@ -2258,9 +2350,47 @@ riscv_elf_relocate_section (bfd *output_bfd,
       bool unresolved_reloc, is_ie = false, is_desc = false;
       bfd_vma pc = sec_addr (input_section) + rel->r_offset;
       int r_type = ELFNN_R_TYPE (rel->r_info), tls_type;
-      reloc_howto_type *howto = riscv_elf_rtype_to_howto (input_bfd, r_type);
+      reloc_howto_type *howto;
       const char *msg = NULL;
       bool resolved_to_zero;
+
+      enum elf_riscv_vendor_id vendor_id = R_RISCV_VENDOR_ID_NONE;
+
+      if (vendor_rel == NULL)
+	howto = riscv_elf_rtype_to_howto (input_bfd, r_type);
+      else
+	{
+	  if (r_type <= R_RISCV_VENDOR)
+	    {
+	      _bfd_error_handler
+		(_
+		 ("error: %pB: expected vendor-specific relocation (r_type 192..255) after R_RISCV_VENDOR(191); Got r_type %d"),
+		 input_bfd, r_type);
+	      bfd_set_error (bfd_error_bad_value);
+	      return false;
+	    }
+
+	  r_symndx = ELFNN_R_SYM (vendor_rel->r_info);
+	  sym =
+	    bfd_sym_from_r_symndx (&htab->elf.sym_cache, input_bfd, r_symndx);
+	  name = bfd_elf_sym_name (input_bfd, symtab_hdr, sym, NULL);
+	  vendor_id = riscv_elf_vendor_id_str_to_enum (name);
+	  if (vendor_id == R_RISCV_VENDOR_ID_NONE)
+	    {
+	      _bfd_error_handler
+		(_
+		 ("error: %pB: vendor-specific (%s) relocations are not supported"),
+		 input_bfd, name);
+	      bfd_set_error (bfd_error_bad_value);
+	      return false;
+	    }
+	  howto =
+	    riscv_elf_rtype_to_vendor_howto (input_bfd, r_type, vendor_id);
+	  if (howto == NULL)
+	    return false;
+	  name = NULL;
+	  vendor_rel = NULL;
+	}
 
       if (howto == NULL)
 	continue;
@@ -2563,6 +2693,26 @@ riscv_elf_relocate_section (bfd *output_bfd,
       resolved_to_zero = (h != NULL
 			  && UNDEFWEAK_NO_DYNAMIC_RELOC (info, h));
 
+      /* Expected vendor-specific relocation if previous
+	 type was R_RISCV_VENDOR.  */
+	switch (vendor_id)
+	{
+      case R_RISCV_VENDOR_ID_ESP:
+      switch (r_type)
+	{
+	case R_RISCV_ESP_LP_OFFSET_9:
+	case R_RISCV_ESP_LP_OFFSET_12:
+	  /* These require no special handling beyond perform_relocation.  */
+	  break;
+	default:
+	  /* Unreachable: vendor_id was was validated earlier.  */
+	  BFD_ASSERT (false);
+	}
+      goto do_relocation;
+	default:
+	  break;
+	}
+
       switch (r_type)
 	{
 	case R_RISCV_NONE:
@@ -2589,6 +2739,10 @@ riscv_elf_relocate_section (bfd *output_bfd,
 	case R_RISCV_DELETE:
 	  /* These require no special handling beyond perform_relocation.  */
 	  break;
+
+	case R_RISCV_VENDOR:
+	  vendor_rel = rel;
+	  continue;
 
 	case R_RISCV_SET_ULEB128:
 	  if (uleb128_set_rel == NULL)
@@ -3163,7 +3317,7 @@ riscv_elf_relocate_section (bfd *output_bfd,
  do_relocation:
       if (r == bfd_reloc_ok)
 	r = perform_relocation (howto, rel, relocation, input_section,
-				input_bfd, contents);
+				input_bfd, contents, vendor_id);
 
       /* We should have already detected the error and set message before.
 	 If the error message isn't set since the linker runs out of memory
@@ -3900,6 +4054,7 @@ static char *
 riscv_merge_arch_attr_info (bfd *ibfd, char *in_arch, char *out_arch)
 {
   riscv_subset_t *in, *out;
+  riscv_subset_t *in_xespv, *out_xespv;
   char *merged_arch_str;
 
   unsigned xlen_in, xlen_out;
@@ -3930,6 +4085,20 @@ riscv_merge_arch_attr_info (bfd *ibfd, char *in_arch, char *out_arch)
       _bfd_error_handler
 	(_("error: %pB: ISA string of input (%s) doesn't match "
 	   "output (%s)"), ibfd, in_arch, out_arch);
+      return NULL;
+    }
+
+  /* The xespv versions encode the same instructions differently.  */
+  if (riscv_lookup_subset (&in_subsets, "xespv", &in_xespv)
+      && riscv_lookup_subset (&out_subsets, "xespv", &out_xespv)
+      && (in_xespv->major_version != out_xespv->major_version
+	  || in_xespv->minor_version != out_xespv->minor_version))
+    {
+      _bfd_error_handler
+	(_("error: %pB: xespv version of input (%d.%d) doesn't match "
+	   "output (%d.%d)"), ibfd,
+	 in_xespv->major_version, in_xespv->minor_version,
+	 out_xespv->major_version, out_xespv->minor_version);
       return NULL;
     }
 
