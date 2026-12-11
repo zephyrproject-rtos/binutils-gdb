@@ -107,10 +107,18 @@ extern void riscv_md_end (void);
 struct riscv_fix
 {
   int source_macro;
+  /* The R_RISCV_VENDOR relocation of this fixup has been emitted.  */
+  bool vendor_paired;
 };
 
 #define TC_FIX_TYPE struct riscv_fix
-#define TC_INIT_FIX_DATA(FIX) (FIX)->tc_fix_data.source_macro = -1
+#define TC_INIT_FIX_DATA(FIX)				\
+  do							\
+    {							\
+      (FIX)->tc_fix_data.source_macro = -1;		\
+      (FIX)->tc_fix_data.vendor_paired = false;		\
+    }							\
+  while (0)
 
 extern void riscv_pop_insert (void);
 #define md_pop_insert()		riscv_pop_insert ()

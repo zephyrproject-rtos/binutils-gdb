@@ -858,6 +858,9 @@ print_insn_args (const char *oparg, insn_t l, bfd_vma pc, disassemble_info *info
 		  break;
 		}
 	      break;
+
+#include "esp/print_insn_args.c"
+
 	    default:
 	      goto undefined_modifier;
 	    }
@@ -904,7 +907,7 @@ riscv_disassemble_insn (bfd_vma memaddr,
       init = true;
     }
 
-  insnlen = riscv_insn_length (word);
+  insnlen = riscv_subset_insn_length (&riscv_rps_dis, word);
 
   /* RISC-V instructions are always little-endian.  */
   info->endian_code = BFD_ENDIAN_LITTLE;
@@ -1382,7 +1385,7 @@ print_insn_riscv (bfd_vma memaddr, struct disassemble_info *info)
 	  return -1;
 	}
       insn = (insn_t) bfd_getl16 (packet);
-      dump_size = riscv_insn_length (insn);
+      dump_size = riscv_subset_insn_length (&riscv_rps_dis, insn);
       riscv_disassembler = riscv_disassemble_insn;
     }
 
