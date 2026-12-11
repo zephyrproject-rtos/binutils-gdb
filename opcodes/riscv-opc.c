@@ -23,6 +23,7 @@
 #include "sysdep.h"
 #include "opcode/riscv.h"
 #include <stdio.h>
+#include "esp/riscv-opc.c"
 
 /* Register names used by gas and objdump.  */
 
@@ -3207,6 +3208,8 @@ const struct riscv_opcode riscv_opcodes[] =
 
 /* Vendor-specific (SiFive) cease instruction.  */
 {"sf.cease", 0, INSN_CLASS_XSFCEASE, "", MATCH_SF_CEASE, MASK_SF_CEASE, match_opcode, 0 },
+
+#include "esp/match_opcode.c"
 
 /* Terminate the list.  */
 {0, 0, INSN_CLASS_NONE, 0, 0, 0, 0, 0}
