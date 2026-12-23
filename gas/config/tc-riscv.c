@@ -71,6 +71,7 @@ enum riscv_csr_class
   CSR_CLASS_I_32,	/* rv32 only */
   CSR_CLASS_F,		/* f-ext only */
   CSR_CLASS_ZKR,	/* zkr only */
+  CSR_CLASS_ZCMT,	/* zcmt only */
   CSR_CLASS_V,		/* rvv only */
   CSR_CLASS_DEBUG,	/* debug CSR */
   CSR_CLASS_H,		/* hypervisor */
@@ -725,12 +726,54 @@ riscv_target_format (void)
     return xlen == 64 ? "elf64-littleriscv" : "elf32-littleriscv";
 }
 
+/* Insert R_RISCV_VENDOR relocation right before the custom relocation
+ * passed in fixP. */
+static void
+insert_vendor_relocation (fixS *fixP, segT target_seg, const char *vendor_id)
+{
+  symbolS *sym;
+  const flagword vendor_sym_flags = (BSF_NO_FLAGS | BSF_LOCAL);
+
+  /* Check if the vendor ID symbol already exists. */
+  for (sym = symbol_rootP; sym != NULL; sym = symbol_next (sym))
+    {
+      /* Ensure we find a local symbol in the desired segment.
+         This prevents R_RISCV_VENDOR relocation against a global symbol
+         with the same name, if it exists.  */
+      if (S_GET_SEGMENT (sym) == target_seg
+          && symbol_get_bfdsym (sym)->flags == vendor_sym_flags
+          && strcmp (S_GET_NAME (sym), vendor_id) == 0)
+	{
+	  break; /* Symbol found.  */
+	}
+    }
+
+  /* If symbol does not exist, create a new one.  */
+  if (sym == NULL)
+    {
+      sym = symbol_new (vendor_id, target_seg, &zero_address_frag, 0);
+      symbol_get_bfdsym (sym)->flags = vendor_sym_flags;
+    }
+
+  /* Insert the R_RISCV_VENDOR relocation.  */
+   void *next = fixP->fx_next;
+   fixP->fx_next = xmemdup (fixP, sizeof (*fixP), sizeof (*fixP));
+   fixP->fx_next->tc_fix_data.vendor_paired = true;
+   fixP->fx_addsy = sym;
+   fixP->fx_subsy = NULL;
+   fixP->fx_offset = 0;
+   fixP->fx_addnumber = 0;
+   fixP->fx_r_type = BFD_RELOC_RISCV_VENDOR;
+   if (next)
+       fixP->fx_next->fx_next = next;
+}
+
 /* Return the length of instruction INSN.  */
 
 static inline unsigned int
 insn_length (const struct riscv_cl_insn *insn)
 {
-  return riscv_insn_length (insn->insn_opcode);
+  return riscv_subset_insn_length (&riscv_rps_as, insn->insn_opcode);
 }
 
 /* Initialise INSN from opcode entry MO.  Leave its position unspecified.  */
@@ -942,6 +985,7 @@ enum reg_class
   RCLASS_FPR,
   RCLASS_VECR,
   RCLASS_VECM,
+  RCLASS_ESPV,
   RCLASS_MAX,
 
   RCLASS_CSR
@@ -1055,6 +1099,9 @@ riscv_csr_address (const char *csr_name,
       break;
     case CSR_CLASS_ZKR:
       extension = "zkr";
+      break;
+    case CSR_CLASS_ZCMT:
+      extension = "zcmt";
       break;
     case CSR_CLASS_V:
       extension = "zve32x";
@@ -1446,7 +1493,10 @@ validate_riscv_insn (const struct riscv_opcode *opc, int length)
   insn_t required_bits;
 
   if (length == 0)
-    length = riscv_insn_length (opc->match);
+    length = (opc->insn_class == INSN_CLASS_XESPV
+	      || opc->insn_class == INSN_CLASS_XESPV2P1
+	      || opc->insn_class == INSN_CLASS_XESPLOOP)
+	     ? 4 : riscv_insn_length (opc->match);
   /* We don't support instructions longer than 64-bits yet.  */
   if (length > 8)
     length = 8;
@@ -1622,6 +1672,9 @@ validate_riscv_insn (const struct riscv_opcode *opc, int length)
 	    case 'c':
 	      switch (*++oparg)
 		{
+		/* sreg operators in cm.mvsa01 and cm.mva01s.  */
+		case '1': USE_BITS (OP_MASK_SREG1, OP_SH_SREG1); break;
+		case '2': USE_BITS (OP_MASK_SREG2, OP_SH_SREG2); break;
 		/* byte immediate operators, load/store byte insns.  */
 		case 'h': used_bits |= ENCODE_ZCB_HALFWORD_UIMM (-1U); break;
 		/* halfword immediate operators, load/store halfword insns.  */
@@ -1630,6 +1683,9 @@ validate_riscv_insn (const struct riscv_opcode *opc, int length)
 		case 'p': used_bits |= ENCODE_ZCMP_SPIMM (-1U); break;
 		/* Register list operand for cm.push and cm.pop.  */
 		case 'r': USE_BITS (OP_MASK_REG_LIST, OP_SH_REG_LIST); break;
+		/* Table jump used by cm.jt or cm.jalt.  */
+		case 'i':
+		case 'I': used_bits |= ENCODE_ZCMT_INDEX (-1U); break;
 		case 'f': break;
 		default:
 		  goto unknown_validate_operand;
@@ -1710,6 +1766,9 @@ validate_riscv_insn (const struct riscv_opcode *opc, int length)
 		    goto unknown_validate_operand;
 		}
 		break;
+
+#include "esp/validate_riscv_insn.c"
+
 	    default:
 	      goto unknown_validate_operand;
 	    }
@@ -1858,6 +1917,7 @@ md_begin (void)
   hash_reg_names (RCLASS_FPR, riscv_fpr_names_abi, NFPR);
   hash_reg_names (RCLASS_VECR, riscv_vecr_names_numeric, NVECR);
   hash_reg_names (RCLASS_VECM, riscv_vecm_names_numeric, NVECM);
+  hash_reg_names (RCLASS_ESPV, riscv_espv_qr_names_numeric, 8);
   /* Add "fp" as an alias for "s0".  */
   hash_reg_name (RCLASS_GPR, "fp", 8);
 
@@ -3383,7 +3443,6 @@ riscv_ip (char *str, struct riscv_cl_insn *ip, expressionS *imm_expr,
 		  goto unknown_riscv_ip_operand;
 		}
 	      break; /* end RVV */
-
 	    case ',':
 	      if (*asarg++ == *oparg)
 		continue;
@@ -3882,6 +3941,40 @@ riscv_ip (char *str, struct riscv_cl_insn *ip, expressionS *imm_expr,
 		      asarg = expr_parse_end;
 		      imm_expr->X_op = O_absent;
 		      continue;
+		    case '1':
+		      if (!reg_lookup (&asarg, RCLASS_GPR, &regno)
+			  || !RISCV_SREG_0_7 (regno))
+			break;
+		      INSERT_OPERAND (SREG1, *ip, regno % 8);
+		      continue;
+		    case '2':
+		      if (!reg_lookup (&asarg, RCLASS_GPR, &regno)
+			  || !RISCV_SREG_0_7 (regno))
+			break;
+		      INSERT_OPERAND (SREG2, *ip, regno % 8);
+		      continue;
+		    case 'I': /* index operand of cm.jt. The range is from 0 to 31.  */
+		      my_getSmallExpression (imm_expr, imm_reloc, asarg, p);
+		      if (imm_expr->X_op != O_constant
+			  || imm_expr->X_add_number < 0
+			  || imm_expr->X_add_number > 31)
+			{
+			  as_bad ("bad index value for cm.jt, range: [0, 31]");
+			  break;
+			}
+		      ip->insn_opcode |= ENCODE_ZCMT_INDEX (imm_expr->X_add_number);
+		      goto rvc_imm_done;
+		    case 'i': /* index operand of cm.jalt. The range is from 32 to 255.  */
+		      my_getSmallExpression (imm_expr, imm_reloc, asarg, p);
+		      if (imm_expr->X_op != O_constant
+			  || imm_expr->X_add_number < 32
+			  || imm_expr->X_add_number > 255)
+			{
+			  as_bad ("bad index value for cm.jalt, range: [32, 255]");
+			  break;
+			}
+		      ip->insn_opcode |= ENCODE_ZCMT_INDEX (imm_expr->X_add_number);
+		      goto rvc_imm_done;
 		    default:
 		      goto unknown_riscv_ip_operand;
 		    }
@@ -4051,6 +4144,8 @@ riscv_ip (char *str, struct riscv_cl_insn *ip, expressionS *imm_expr,
 #undef ENCODE_UIMM_BIT_FIELD
 		  break;
 
+#include "esp/riscv_ip.c"
+
 		default:
 		  goto unknown_riscv_ip_operand;
 		}
@@ -4122,7 +4217,7 @@ riscv_ip_hardcode (char *str,
   insn = XCNEW (struct riscv_opcode);
   insn->match = values[num - 1];
   create_insn (ip, insn);
-  unsigned int bytes = riscv_insn_length (insn->match);
+  unsigned int bytes = riscv_subset_insn_length (&riscv_rps_as, insn->match);
 
   if (num == 2 && values[0] != bytes)
     return _("value conflicts with instruction length");
@@ -4442,6 +4537,9 @@ md_apply_fix (fixS *fixP, valueT *valP, segT seg)
   offsetT loc;
   segT sub_segment;
 
+  if (fixP->tc_fix_data.vendor_paired)
+    return;
+
   /* Remember value for tc_gen_reloc.  */
   fixP->fx_addnumber = *valP;
 
@@ -4730,6 +4828,47 @@ md_apply_fix (fixS *fixP, valueT *valP, segT seg)
       break;
 
     case BFD_RELOC_RISCV_ALIGN:
+      break;
+
+    case BFD_RELOC_RISCV_VENDOR:
+      break;
+
+    case BFD_RELOC_RISCV_ESP_LP_OFFSET_9:
+	if (fixP->fx_addsy
+	    && S_GET_SEGMENT (fixP->fx_addsy) == seg
+	    && !S_FORCE_RELOC (fixP->fx_addsy, 1))
+	  {
+	    /* Fill in a tentative value to improve objdump readability.  */
+	    bfd_vma target = S_GET_VALUE (fixP->fx_addsy) + *valP;
+	    bfd_vma delta = target - md_pcrel_from (fixP);
+	    if (!VALID_ESP_LP_OFFSET_9 (delta))
+	      as_bad_where (fixP->fx_file, fixP->fx_line,
+	      	      _("bad value for lp_offset_9, must be in range 0..1022 with step 2"));
+	    bfd_putl32 (bfd_getl32 (buf) | ENCODE_ESP_LP_OFFSET_9 (delta), buf);
+	    if (!riscv_opts.relax)
+	      fixP->fx_done = 1;
+	  }
+	if (!fixP->fx_done)
+	  insert_vendor_relocation (fixP, seg, R_RISCV_ESPRESSIF_VENDOR_ID_STR);
+      break;
+
+    case BFD_RELOC_RISCV_ESP_LP_OFFSET_12:
+	if (fixP->fx_addsy
+	    && S_GET_SEGMENT (fixP->fx_addsy) == seg
+	    && !S_FORCE_RELOC (fixP->fx_addsy, 1))
+	  {
+	    /* Fill in a tentative value to improve objdump readability.  */
+	    bfd_vma target = S_GET_VALUE (fixP->fx_addsy) + *valP;
+	    bfd_vma delta = target - md_pcrel_from (fixP);
+	    if (!VALID_ESP_LP_OFFSET_12 (delta))
+	      as_bad_where (fixP->fx_file, fixP->fx_line,
+	      	      _("bad value for lp_offset_12, must be in range 0..8190 with step 2"));
+	    bfd_putl32 (bfd_getl32 (buf) | ENCODE_ESP_LP_OFFSET_12 (delta), buf);
+	    if (!riscv_opts.relax)
+	      fixP->fx_done = 1;
+	  }
+	if (!fixP->fx_done)
+	  insert_vendor_relocation (fixP, seg, R_RISCV_ESPRESSIF_VENDOR_ID_STR);
       break;
 
     default:

@@ -285,6 +285,17 @@ riscv_get_spimm (insn_t l)
   return spimm;
 }
 
+/* Get s-register regno by using sreg number.
+   e.g. the regno of s0 is 8, so
+   riscv_zcmp_get_sregno (0) equals 8.  */
+
+static unsigned
+riscv_zcmp_get_sregno (unsigned sreg_idx)
+{
+  return sreg_idx > 1 ?
+      sreg_idx + 16 : sreg_idx + 8;
+}
+
 /* Print insn arguments for 32/64-bit code.  */
 
 static void
@@ -698,6 +709,14 @@ print_insn_args (const char *oparg, insn_t l, bfd_vma pc, disassemble_info *info
 	    case 'c': /* Zcb extension 16 bits length instruction fields. */
 	      switch (*++oparg)
 		{
+		case '1':
+		    print (info->stream, dis_style_register, "%s",
+		      riscv_gpr_names[riscv_zcmp_get_sregno (EXTRACT_OPERAND (SREG1, l))]);
+		    break;
+		case '2':
+		    print (info->stream, dis_style_register, "%s",
+		      riscv_gpr_names[riscv_zcmp_get_sregno (EXTRACT_OPERAND (SREG2, l))]);
+		    break;
 		case 'b':
 		  print (info->stream, dis_style_immediate, "%d",
 			 (int)EXTRACT_ZCB_BYTE_UIMM (l));
@@ -712,6 +731,11 @@ print_insn_args (const char *oparg, insn_t l, bfd_vma pc, disassemble_info *info
 		case 'p':
 		  print (info->stream, dis_style_immediate, "%d",
 			 riscv_get_spimm (l));
+		  break;
+		case 'i':
+		case 'I':
+		  print (info->stream, dis_style_address_offset,
+			 "%" PRIu64, EXTRACT_ZCMT_INDEX (l));
 		  break;
 		default:
 		  goto undefined_modifier;
@@ -834,6 +858,9 @@ print_insn_args (const char *oparg, insn_t l, bfd_vma pc, disassemble_info *info
 		  break;
 		}
 	      break;
+
+#include "esp/print_insn_args.c"
+
 	    default:
 	      goto undefined_modifier;
 	    }
@@ -880,7 +907,7 @@ riscv_disassemble_insn (bfd_vma memaddr,
       init = true;
     }
 
-  insnlen = riscv_insn_length (word);
+  insnlen = riscv_subset_insn_length (&riscv_rps_dis, word);
 
   /* RISC-V instructions are always little-endian.  */
   info->endian_code = BFD_ENDIAN_LITTLE;
@@ -1358,7 +1385,7 @@ print_insn_riscv (bfd_vma memaddr, struct disassemble_info *info)
 	  return -1;
 	}
       insn = (insn_t) bfd_getl16 (packet);
-      dump_size = riscv_insn_length (insn);
+      dump_size = riscv_subset_insn_length (&riscv_rps_dis, insn);
       riscv_disassembler = riscv_disassemble_insn;
     }
 
